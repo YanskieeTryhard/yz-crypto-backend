@@ -49,21 +49,30 @@ class PortfolioController extends Controller
             $symbol = strtoupper((string) $asset->coin_symbol);
             $amount = (string) $asset->amount;
             $averageBuyPrice = (string) $asset->average_buy_price;
+            $leverage = max(1, (int) ($asset->leverage ?? 1));
+            $borrowedUsdt = (string) ($asset->borrowed_usdt ?? '0.00000000');
             $assetTotalInvested = bcmul($amount, $averageBuyPrice, self::SCALE);
-            $totalInvested = bcadd($totalInvested, $assetTotalInvested, self::SCALE);
+            $marginUsdt = bccomp((string) ($asset->margin_usdt ?? '0'), '0', self::SCALE) > 0
+                ? (string) $asset->margin_usdt
+                : $assetTotalInvested;
+            $totalInvested = bcadd($totalInvested, $marginUsdt, self::SCALE);
 
             $currentPrice = $marketPrices[$symbol] ?? null;
             $currentValue = null;
+            $equityUsdt = null;
             $pnlUsdt = null;
             $pnlPercentage = null;
+            $roePercentage = null;
 
             if ($currentPrice !== null) {
                 $currentValue = bcmul($amount, $currentPrice, self::SCALE);
-                $totalAssetsValueUsdt = bcadd($totalAssetsValueUsdt, $currentValue, self::SCALE);
+                $rawEquity = bcsub($currentValue, $borrowedUsdt, self::SCALE);
+                $equityUsdt = bccomp($rawEquity, '0', self::SCALE) > 0 ? $rawEquity : '0.00000000';
+                $totalAssetsValueUsdt = bcadd($totalAssetsValueUsdt, $equityUsdt, self::SCALE);
 
                 $pnlUsdt = bcsub($currentValue, $assetTotalInvested, self::SCALE);
                 $totalPnlUsdt = bcadd($totalPnlUsdt, $pnlUsdt, self::SCALE);
-                $totalInvestedWithPrice = bcadd($totalInvestedWithPrice, $assetTotalInvested, self::SCALE);
+                $totalInvestedWithPrice = bcadd($totalInvestedWithPrice, $marginUsdt, self::SCALE);
 
                 if (bccomp($averageBuyPrice, '0', self::SCALE) > 0) {
                     $priceDiff = bcsub($currentPrice, $averageBuyPrice, 16);
@@ -71,6 +80,10 @@ class PortfolioController extends Controller
                 } else {
                     $pnlPercentage = '0.00';
                 }
+
+                $roePercentage = bccomp($marginUsdt, '0', self::SCALE) > 0
+                    ? bcdiv(bcmul($pnlUsdt, '100', 16), $marginUsdt, 2)
+                    : $pnlPercentage;
             }
 
             return [
@@ -80,13 +93,18 @@ class PortfolioController extends Controller
                 'amount' => $amount,
                 'average_buy_price' => $averageBuyPrice,
                 'average_price' => $averageBuyPrice,
+                'leverage' => $leverage,
+                'margin_usdt' => $marginUsdt,
+                'borrowed_usdt' => $borrowedUsdt,
                 'current_price' => $currentPrice,
                 'current_price_usdt' => $currentPrice,
                 'total_invested' => $assetTotalInvested,
                 'current_value' => $currentValue,
-                'estimated_value_usdt' => $currentValue,
+                'equity_usdt' => $equityUsdt,
+                'estimated_value_usdt' => $equityUsdt ?? $currentValue,
                 'pnl_usdt' => $pnlUsdt,
                 'pnl_percentage' => $pnlPercentage,
+                'roe_percentage' => $roePercentage,
                 'updated_at' => $asset->updated_at,
             ];
         })->values();

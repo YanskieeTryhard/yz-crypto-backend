@@ -596,4 +596,89 @@ class TradeAndPortfolioApiTest extends TestCase
             ->assertJsonPath('data.transaction.price_at_transaction', '46000.00000000')
             ->assertJsonPath('data.wallet.balance_usdt', '9560.00000000');
     }
+
+    public function test_user_can_trade_with_leverage_and_portfolio_computes_net_equity(): void
+    {
+        Http::fake([
+            'api.coingecko.com/api/v3/coins/markets*' => Http::sequence()
+                ->push($this->buildMarketPayload(btcPrice: 50000.0), 200)
+                ->push($this->buildMarketPayload(btcPrice: 55000.0), 200),
+        ]);
+
+        $user = $this->createUserWithWallet('1000.00000000');
+        Sanctum::actingAs($user);
+
+        // Buy 0.05 BTC @ 50,000 = 2,500 USDT position with 5x leverage -> margin = 500 USDT, borrowed = 2,000 USDT
+        $this->postJson('/api/trade/buy', [
+            'coin_symbol' => 'BTC',
+            'amount' => '0.05',
+            'leverage' => 5,
+        ])->assertCreated()
+            ->assertJson([
+                'success' => true,
+                'data' => [
+                    'transaction' => [
+                        'coin_symbol' => 'BTC',
+                        'type' => 'buy',
+                        'leverage' => 5,
+                        'total_usdt' => '2500.00000000',
+                        'margin_usdt' => '500.00000000',
+                    ],
+                    'wallet' => [
+                        'balance_usdt' => '500.00000000',
+                    ],
+                    'asset' => [
+                        'coin_symbol' => 'BTC',
+                        'leverage' => 5,
+                        'margin_usdt' => '500.00000000',
+                        'borrowed_usdt' => '2000.00000000',
+                    ],
+                ],
+            ]);
+
+        // Advance cache so BTC becomes 55,000 (+10%): position = 2,750, borrowed = 2,000, equity = 750 (+250 profit)
+        $this->travel(61)->seconds();
+
+        $this->getJson('/api/portfolio')
+            ->assertOk()
+            ->assertJson([
+                'success' => true,
+                'data' => [
+                    'balance_usdt' => '500.00000000',
+                    'total_portfolio_value' => '1250.00000000',
+                    'assets' => [
+                        [
+                            'coin_symbol' => 'BTC',
+                            'leverage' => 5,
+                            'margin_usdt' => '500.00000000',
+                            'borrowed_usdt' => '2000.00000000',
+                            'current_value' => '2750.00000000',
+                            'equity_usdt' => '750.00000000',
+                            'pnl_usdt' => '250.00000000',
+                            'roe_percentage' => '50.00',
+                        ],
+                    ],
+                ],
+            ]);
+
+        // Sell all 0.05 BTC @ 55,000 -> 2,750 proceeds - 2,000 repaid debt = 750 net returned -> wallet = 1,250
+        $this->postJson('/api/trade/sell', [
+            'coin_symbol' => 'BTC',
+            'amount' => '0.05',
+        ])->assertCreated()
+            ->assertJson([
+                'success' => true,
+                'data' => [
+                    'transaction' => [
+                        'type' => 'sell',
+                        'leverage' => 5,
+                        'total_usdt' => '2750.00000000',
+                        'margin_usdt' => '750.00000000',
+                    ],
+                    'wallet' => [
+                        'balance_usdt' => '1250.00000000',
+                    ],
+                ],
+            ]);
+    }
 }

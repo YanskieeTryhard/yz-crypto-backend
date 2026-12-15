@@ -223,4 +223,29 @@ class TransactionPdfExportTest extends TestCase
             ->assertStatus(422)
             ->assertJsonValidationErrors(['end_date']);
     }
+
+    public function test_user_can_export_single_transaction_receipt_pdf(): void
+    {
+        $user = User::factory()->create();
+        $user->wallet()->create(['balance_usdt' => '9000.00000000']);
+
+        $tx = Transaction::create([
+            'user_id' => $user->id,
+            'coin_symbol' => 'BTC',
+            'type' => 'buy',
+            'leverage' => 5,
+            'amount' => '0.10000000',
+            'price_at_transaction' => '50000.00000000',
+            'total_usdt' => '5000.00000000',
+            'margin_usdt' => '1000.00000000',
+        ]);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->get('/api/transactions/export-pdf?transaction_id='.$tx->id);
+        $response->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+        $this->assertStringContainsString("Bukti_Transaksi_{$tx->id}_YZ_Cryptocurrency.pdf", (string) $response->headers->get('Content-Disposition'));
+        $this->assertStringStartsWith('%PDF-', $response->getContent());
+    }
 }

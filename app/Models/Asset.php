@@ -16,11 +16,17 @@ class Asset extends Model
         'coin_name',
         'amount',
         'average_buy_price',
+        'leverage',
+        'margin_usdt',
+        'borrowed_usdt',
     ];
 
     protected $attributes = [
         'amount' => '0.00000000',
         'average_buy_price' => '0.00000000',
+        'leverage' => 1,
+        'margin_usdt' => '0.00000000',
+        'borrowed_usdt' => '0.00000000',
     ];
 
     protected function casts(): array
@@ -28,6 +34,9 @@ class Asset extends Model
         return [
             'amount' => 'decimal:8',
             'average_buy_price' => 'decimal:8',
+            'leverage' => 'integer',
+            'margin_usdt' => 'decimal:8',
+            'borrowed_usdt' => 'decimal:8',
         ];
     }
 

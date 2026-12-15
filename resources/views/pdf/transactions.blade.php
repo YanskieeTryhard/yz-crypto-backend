@@ -156,6 +156,16 @@
             color: #1d4ed8;
             font-weight: bold;
         }
+        .badge-leverage {
+            display: inline-block;
+            background-color: #fef3c7;
+            color: #92400e;
+            border: 1px solid #fcd34d;
+            font-size: 8.5px;
+            font-weight: bold;
+            padding: 1px 5px;
+            border-radius: 3px;
+        }
         .empty-row {
             text-align: center;
             padding: 20px;
@@ -188,10 +198,12 @@
         <tr>
             <td>
                 <p class="app-name">{{ $appName ?? 'YZ Cryptocurrency' }}</p>
-                <p class="report-subtitle">Laporan Riwayat Transaksi Keuangan (Paper Trading)</p>
+                <p class="report-subtitle">
+                    {{ !empty($transactionId) ? "Bukti Transaksi Resmi (#TX-{$transactionId})" : 'Laporan Riwayat Transaksi Keuangan (Paper Trading)' }}
+                </p>
             </td>
             <td class="report-badge">
-                <span class="badge-doc">LAPORAN RESMI</span>
+                <span class="badge-doc">{{ !empty($transactionId) ? 'BUKTI TRANSAKSI' : 'LAPORAN RESMI' }}</span>
             </td>
         </tr>
     </table>
@@ -226,22 +238,29 @@
     </table>
 
     <div class="filter-bar">
-        <strong>Filter Laporan:</strong>
-        Jenis = <strong>{{ strtoupper($filterType) }}</strong>
-        &nbsp;|&nbsp;
-        Periode = <strong>{{ $startDate ?? 'Awal' }}</strong> s/d <strong>{{ $endDate ?? 'Sekarang' }}</strong>
+        @if (!empty($transactionId))
+            <strong>Referensi Transaksi:</strong> <strong>#TX-{{ $transactionId }}</strong>
+            &nbsp;|&nbsp;
+            <strong>Status:</strong> <span class="type-buy">TERVERIFIKASI</span>
+        @else
+            <strong>Filter Laporan:</strong>
+            Jenis = <strong>{{ strtoupper($filterType) }}</strong>
+            &nbsp;|&nbsp;
+            Periode = <strong>{{ $startDate ?? 'Awal' }}</strong> s/d <strong>{{ $endDate ?? 'Sekarang' }}</strong>
+        @endif
     </div>
 
     <table class="data-table">
         <thead>
             <tr>
-                <th class="text-center" style="width: 30px;">No</th>
-                <th style="width: 115px;">Tanggal &amp; Waktu</th>
-                <th class="text-center" style="width: 60px;">Koin</th>
-                <th class="text-center" style="width: 85px;">Jenis Transaksi</th>
-                <th class="text-right" style="width: 105px;">Jumlah Koin</th>
-                <th class="text-right" style="width: 105px;">Harga Satuan</th>
-                <th class="text-right" style="width: 110px;">Total USDT</th>
+                <th class="text-center" style="width: 26px;">No</th>
+                <th style="width: 102px;">Tanggal &amp; Waktu</th>
+                <th class="text-center" style="width: 52px;">Koin</th>
+                <th class="text-center" style="width: 72px;">Jenis</th>
+                <th class="text-right" style="width: 88px;">Jumlah Koin</th>
+                <th class="text-right" style="width: 88px;">Harga Satuan</th>
+                <th class="text-right" style="width: 96px;">Nilai Posisi</th>
+                <th class="text-right" style="width: 88px;">Margin USDT</th>
             </tr>
         </thead>
         <tbody>
@@ -258,16 +277,20 @@
                         @else
                             <span class="type-deposit">Deposit</span>
                         @endif
+                        @if (($row['leverage'] ?? 1) > 1)
+                            <br><span class="badge-leverage">{{ $row['leverage'] }}x</span>
+                        @endif
                     </td>
                     <td class="text-right mono">{{ $row['amount'] }}</td>
                     <td class="text-right mono">
                         {{ $row['unit_price'] !== null ? '$' . $row['unit_price'] : '-' }}
                     </td>
                     <td class="text-right mono"><strong>${{ $row['total_usdt'] }}</strong></td>
+                    <td class="text-right mono">${{ $row['margin_usdt'] ?? $row['total_usdt'] }}</td>
                 </tr>
             @empty
                 <tr>
-                    <td colspan="7" class="empty-row">
+                    <td colspan="8" class="empty-row">
                         Tidak ada riwayat transaksi yang sesuai dengan filter yang dipilih.
                     </td>
                 </tr>

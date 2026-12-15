@@ -121,4 +121,43 @@ class AuthApiTest extends TestCase
         $this->getJson('/api/profile')->assertUnauthorized();
         $this->postJson('/api/logout')->assertUnauthorized();
     }
+
+    public function test_trader_can_request_and_reset_forgotten_password(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'forgot@example.com',
+            'password' => 'oldpass123',
+            'role' => 'trader',
+        ]);
+
+        $forgotResponse = $this->postJson('/api/forgot-password', [
+            'email' => 'forgot@example.com',
+        ])->assertOk()
+            ->assertJson([
+                'success' => true,
+            ])
+            ->assertJsonStructure(['reset_code']);
+
+        $resetCode = $forgotResponse->json('reset_code');
+
+        $this->postJson('/api/reset-password', [
+            'email' => 'forgot@example.com',
+            'token' => $resetCode,
+            'password' => 'newpass123',
+            'password_confirmation' => 'newpass123',
+        ])->assertOk()
+            ->assertJson([
+                'success' => true,
+            ]);
+
+        $this->postJson('/api/login', [
+            'email' => 'forgot@example.com',
+            'password' => 'oldpass123',
+        ])->assertUnauthorized();
+
+        $this->postJson('/api/login', [
+            'email' => 'forgot@example.com',
+            'password' => 'newpass123',
+        ])->assertOk();
+    }
 }
