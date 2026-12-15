@@ -102,4 +102,97 @@ class MarketApiTest extends TestCase
 
         $this->assertFalse(Cache::has(CoinGeckoService::CACHE_KEY));
     }
+
+    public function test_market_chart_endpoint_returns_ohlc_candles_for_week_month_year_and_ytd(): void
+    {
+        $nowMs = now('UTC')->getTimestamp() * 1000;
+        $prevYearMs = now('UTC')->startOfYear()->subDays(5)->getTimestamp() * 1000;
+
+        Http::fake([
+            'api.coingecko.com/api/v3/coins/markets*' => Http::response([
+                [
+                    'id' => 'bitcoin',
+                    'symbol' => 'btc',
+                    'name' => 'Bitcoin',
+                    'image' => 'https://example.com/btc.png',
+                    'current_price' => 50000,
+                    'market_cap' => 1000000000000,
+                    'market_cap_rank' => 1,
+                    'total_volume' => 30000000000,
+                    'high_24h' => 51000,
+                    'low_24h' => 49000,
+                    'price_change_24h' => 500,
+                    'price_change_percentage_24h' => 1.0,
+                    'last_updated' => '2026-12-16T00:00:00.000Z',
+                ],
+            ], 200),
+            'api.coingecko.com/api/v3/coins/bitcoin/ohlc*' => Http::response([
+                [$prevYearMs, 40000, 41000, 39500, 40500],
+                [$nowMs - 7200000, 49000, 49800, 48800, 49500],
+                [$nowMs - 3600000, 49500, 50200, 49400, 50000],
+            ], 200),
+        ]);
+
+        $this->getJson('/api/market/bitcoin')
+            ->assertOk()
+            ->assertJsonPath('data.symbol', 'BTC');
+
+        foreach (['1w', '1m', '1y'] as $range) {
+            $this->getJson("/api/market/bitcoin/chart?range={$range}")
+                ->assertOk()
+                ->assertJson([
+                    'success' => true,
+                    'coin_id' => 'bitcoin',
+                    'range' => $range,
+                    'source' => 'coingecko',
+                ])
+                ->assertJsonCount(3, 'candles');
+        }
+
+        // YTD filters out candles from the previous year
+        $this->getJson('/api/market/bitcoin/chart?range=ytd')
+            ->assertOk()
+            ->assertJson([
+                'success' => true,
+                'coin_id' => 'bitcoin',
+                'range' => 'ytd',
+                'source' => 'coingecko',
+            ])
+            ->assertJsonCount(2, 'candles');
+    }
+
+    public function test_market_chart_falls_back_gracefully_when_coingecko_ohlc_rate_limits(): void
+    {
+        Http::fake([
+            'api.coingecko.com/api/v3/coins/markets*' => Http::response([
+                [
+                    'id' => 'ethereum',
+                    'symbol' => 'eth',
+                    'name' => 'Ethereum',
+                    'image' => 'https://example.com/eth.png',
+                    'current_price' => 3000,
+                    'market_cap' => 350000000000,
+                    'market_cap_rank' => 2,
+                    'total_volume' => 15000000000,
+                    'high_24h' => 3100,
+                    'low_24h' => 2900,
+                    'price_change_24h' => 50,
+                    'price_change_percentage_24h' => 1.7,
+                    'last_updated' => '2026-12-16T00:00:00.000Z',
+                ],
+            ], 200),
+            'api.coingecko.com/api/v3/coins/ethereum/ohlc*' => Http::response(['status' => ['error_code' => 429]], 429),
+        ]);
+
+        $res = $this->getJson('/api/market/ethereum/chart?range=1m')
+            ->assertOk()
+            ->assertJson([
+                'success' => true,
+                'coin_id' => 'ethereum',
+                'range' => '1m',
+                'source' => 'simulated_fallback',
+            ]);
+
+        $this->assertGreaterThanOrEqual(10, count($res->json('candles')));
+    }
 }

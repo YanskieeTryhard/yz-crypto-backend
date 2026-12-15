@@ -13,6 +13,8 @@ class CoinGeckoService
     public const STALE_CACHE_KEY = 'coingecko_top_10_markets_stale';
     public const CACHE_TTL_SECONDS = 60;
     public const STALE_CACHE_TTL_SECONDS = 86400;
+    public const OHLC_CACHE_TTL_SECONDS = 300;
+    public const OHLC_STALE_TTL_SECONDS = 604800;
 
     private const BASE_URL = 'https://api.coingecko.com/api/v3';
 
@@ -71,6 +73,264 @@ class CoinGeckoService
         }
 
         return null;
+    }
+
+    /**
+     * Find a coin from the cached top 10 market list by its CoinGecko ID or symbol.
+     *
+     * @return array<string, mixed>|null
+     *
+     * @throws RuntimeException
+     */
+    public function getCoinByIdOrSymbol(string $identifier): ?array
+    {
+        $trimmed = trim($identifier);
+        $lowerId = strtolower($trimmed);
+        $upperSymbol = strtoupper($trimmed);
+
+        foreach ($this->getTopTenCoins() as $coin) {
+            if (strtolower((string) ($coin['id'] ?? '')) === $lowerId || ($coin['symbol'] ?? null) === $upperSymbol) {
+                return $coin;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Fetch OHLC candlestick data for a coin and timeframe range (24h, 1w, 1m, 1y, ytd).
+     *
+     * @return array{coin_id: string, range: string, source: string, candles: array<int, array{time: int, open: float, high: float, low: float, close: float}>}
+     *
+     * @throws RuntimeException
+     */
+    public function getCoinOhlc(string $identifier, string $range = '1w'): array
+    {
+        $normalizedRange = $this->normalizeChartRange($range);
+        $coin = null;
+
+        try {
+            $coin = $this->getCoinByIdOrSymbol($identifier);
+        } catch (RuntimeException) {
+            // Fall through using sanitized identifier if top-10 cache is cold and CoinGecko is limited.
+        }
+
+        $coinId = $coin['id'] ?? strtolower(preg_replace('/[^a-zA-Z0-9\-]/', '', trim($identifier)) ?: '');
+        if ($coinId === '') {
+            throw new RuntimeException('ID koin tidak valid.', 422);
+        }
+
+        $cacheKey = "coingecko_ohlc_{$coinId}_{$normalizedRange}";
+        $staleKey = "{$cacheKey}_stale";
+
+        $cached = Cache::get($cacheKey);
+        if (is_array($cached) && $cached !== []) {
+            return [
+                'coin_id' => $coinId,
+                'range' => $normalizedRange,
+                'source' => 'coingecko_cache',
+                'candles' => $cached,
+            ];
+        }
+
+        try {
+            $candles = $this->fetchOhlcFromApi($coinId, $normalizedRange);
+            if ($candles !== []) {
+                Cache::put($cacheKey, $candles, now()->addSeconds(self::OHLC_CACHE_TTL_SECONDS));
+                Cache::put($staleKey, $candles, now()->addSeconds(self::OHLC_STALE_TTL_SECONDS));
+
+                return [
+                    'coin_id' => $coinId,
+                    'range' => $normalizedRange,
+                    'source' => 'coingecko',
+                    'candles' => $candles,
+                ];
+            }
+        } catch (RuntimeException $e) {
+            $stale = Cache::get($staleKey);
+            if (is_array($stale) && $stale !== []) {
+                Cache::put($cacheKey, $stale, now()->addSeconds(60));
+
+                return [
+                    'coin_id' => $coinId,
+                    'range' => $normalizedRange,
+                    'source' => 'coingecko_stale_cache',
+                    'candles' => $stale,
+                ];
+            }
+
+            if ($coin !== null && is_numeric($coin['current_price'] ?? null)) {
+                return [
+                    'coin_id' => $coinId,
+                    'range' => $normalizedRange,
+                    'source' => 'simulated_fallback',
+                    'candles' => $this->buildFallbackOhlc($coin, $normalizedRange),
+                ];
+            }
+
+            throw $e;
+        }
+
+        if ($coin !== null && is_numeric($coin['current_price'] ?? null)) {
+            return [
+                'coin_id' => $coinId,
+                'range' => $normalizedRange,
+                'source' => 'simulated_fallback',
+                'candles' => $this->buildFallbackOhlc($coin, $normalizedRange),
+            ];
+        }
+
+        throw new RuntimeException('Data candlestick tidak tersedia.', 404);
+    }
+
+    public function normalizeChartRange(string $range): string
+    {
+        return match (strtolower(trim($range))) {
+            '24h', '1d', 'day' => '24h',
+            '7d', '1w', 'w', 'week' => '1w',
+            '30d', '1m', 'm', 'month' => '1m',
+            '365d', '1y', 'y', 'year', 'years' => '1y',
+            'ytd' => 'ytd',
+            default => '1w',
+        };
+    }
+
+    /**
+     * @return array<int, array{time: int, open: float, high: float, low: float, close: float}>
+     */
+    private function fetchOhlcFromApi(string $coinId, string $range): array
+    {
+        $startOfYearTs = now('UTC')->startOfYear()->getTimestamp();
+        $daysParam = match ($range) {
+            '24h' => 1,
+            '1w' => 7,
+            '1m' => 30,
+            '1y' => 365,
+            'ytd' => $this->resolveCoinGeckoBucketForDays(max(1, (int) now('UTC')->startOfYear()->diffInDays(now('UTC')) + 1)),
+            default => 7,
+        };
+
+        try {
+            $response = Http::baseUrl(self::BASE_URL)
+                ->acceptJson()
+                ->withHeaders([
+                    'User-Agent' => config('app.name', 'Laravel').'-PaperTrading/1.0',
+                ])
+                ->withOptions([
+                    'verify' => true,
+                ])
+                ->timeout(10)
+                ->get("/coins/{$coinId}/ohlc", [
+                    'vs_currency' => 'usd',
+                    'days' => $daysParam,
+                ]);
+        } catch (ConnectionException $e) {
+            throw new RuntimeException('Gagal terhubung ke CoinGecko OHLC API: '.$e->getMessage(), 0, $e);
+        }
+
+        if ($response->failed()) {
+            throw new RuntimeException(
+                'CoinGecko OHLC API mengembalikan error (HTTP '.$response->status().')',
+                $response->status()
+            );
+        }
+
+        $raw = $response->json();
+        if (!is_array($raw)) {
+            throw new RuntimeException('Format respons CoinGecko OHLC API tidak valid.');
+        }
+
+        $byTime = [];
+        foreach ($raw as $entry) {
+            if (!is_array($entry) || count($entry) < 5) {
+                continue;
+            }
+            $timeSec = (int) floor(((float) $entry[0]) / 1000);
+            if ($timeSec <= 0) {
+                continue;
+            }
+            if ($range === 'ytd' && $timeSec < $startOfYearTs) {
+                continue;
+            }
+            $byTime[$timeSec] = [
+                'time' => $timeSec,
+                'open' => (float) $entry[1],
+                'high' => (float) $entry[2],
+                'low' => (float) $entry[3],
+                'close' => (float) $entry[4],
+            ];
+        }
+
+        ksort($byTime);
+
+        return array_values($byTime);
+    }
+
+    private function resolveCoinGeckoBucketForDays(int $days): int
+    {
+        foreach ([1, 7, 14, 30, 90, 180, 365] as $bucket) {
+            if ($days <= $bucket) {
+                return $bucket;
+            }
+        }
+
+        return 365;
+    }
+
+    /**
+     * Build deterministic fallback OHLC candles when live CoinGecko OHLC is unavailable.
+     *
+     * @param  array<string, mixed>  $coin
+     * @return array<int, array{time: int, open: float, high: float, low: float, close: float}>
+     */
+    private function buildFallbackOhlc(array $coin, string $range): array
+    {
+        $current = max(0.000001, (float) ($coin['current_price'] ?? 100));
+        $pct24h = is_numeric($coin['price_change_percentage_24h'] ?? null)
+            ? ((float) $coin['price_change_percentage_24h']) / 100
+            : 0.0;
+
+        $nowSec = now('UTC')->getTimestamp();
+        $startOfYearSec = now('UTC')->startOfYear()->getTimestamp();
+
+        [$count, $stepSec, $scale] = match ($range) {
+            '24h' => [24, 3600, 1.0],
+            '1w' => [42, 4 * 3600, 1.8],
+            '1m' => [45, 16 * 3600, 2.8],
+            '1y' => [52, 7 * 86400, 4.5],
+            'ytd' => [max(10, min(60, (int) ceil(max(1, $nowSec - $startOfYearSec) / 86400))), max(3600, (int) floor(max(3600, $nowSec - $startOfYearSec) / max(10, min(60, (int) ceil(max(1, $nowSec - $startOfYearSec) / 86400))))), 3.6],
+            default => [42, 4 * 3600, 1.8],
+        };
+
+        $startPrice = max(0.000001, $current / max(0.25, 1 + ($pct24h * $scale)));
+        $symbol = (string) ($coin['symbol'] ?? 'BTC');
+        $seed = array_sum(array_map('ord', str_split($symbol ?: 'BTC')));
+
+        $candles = [];
+        $prevClose = $startPrice;
+
+        for ($i = 0; $i < $count; $i++) {
+            $progress = $count > 1 ? ($i / ($count - 1)) : 1.0;
+            $trend = $startPrice + ($current - $startPrice) * $progress;
+            $wave = sin(($i + $seed) * 0.7) * 0.018 + cos(($i * 1.4 + $seed) * 0.45) * 0.009;
+            $close = ($i === $count - 1) ? $current : max(0.000001, $trend * (1 + $wave * (1 - $progress * 0.4)));
+            $open = $prevClose;
+            $spread = max(abs($close - $open), $close * 0.006);
+            $high = max($open, $close) + $spread * (0.35 + 0.25 * abs(sin($i + $seed)));
+            $low = max(0.000001, min($open, $close) - $spread * (0.35 + 0.25 * abs(cos($i + $seed))));
+            $time = $nowSec - (($count - 1 - $i) * $stepSec);
+
+            $candles[] = [
+                'time' => $time,
+                'open' => round($open, 8),
+                'high' => round($high, 8),
+                'low' => round($low, 8),
+                'close' => round($close, 8),
+            ];
+            $prevClose = $close;
+        }
+
+        return $candles;
     }
 
     /**

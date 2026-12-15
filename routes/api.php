@@ -39,3 +39,5 @@ Route::middleware('auth:sanctum')->group(function () {
 });
 
 Route::get('/market', [MarketController::class, 'index']);
+Route::get('/market/{coinId}', [MarketController::class, 'show']);
+Route::get('/market/{coinId}/chart', [MarketController::class, 'chart']);
