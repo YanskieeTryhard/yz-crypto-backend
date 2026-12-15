@@ -202,15 +202,31 @@ class TradeController extends Controller
             ], 422);
         }
 
+        $coin = null;
+        $coinGeckoError = null;
+
         try {
             $coin = $this->coinGeckoService->getCoinBySymbol($symbol);
         } catch (RuntimeException $e) {
-            $status = $e->getCode() === 429 ? 429 : 502;
+            $coinGeckoError = $e;
+        }
 
-            return response()->json([
-                'success' => false,
-                'message' => $e->getMessage(),
-            ], $status);
+        if ($coinGeckoError !== null) {
+            $fallbackPrice = $validated['price'] ?? null;
+            if (is_numeric($fallbackPrice) && bccomp($this->toDecimalString($fallbackPrice), '0', self::SCALE) > 0) {
+                $coin = [
+                    'symbol' => $symbol,
+                    'name' => trim((string) ($validated['coin_name'] ?? $symbol)) ?: $symbol,
+                    'current_price' => $fallbackPrice,
+                ];
+            } else {
+                $status = $coinGeckoError->getCode() === 429 ? 429 : 502;
+
+                return response()->json([
+                    'success' => false,
+                    'message' => $coinGeckoError->getMessage(),
+                ], $status);
+            }
         }
 
         if (!$coin) {

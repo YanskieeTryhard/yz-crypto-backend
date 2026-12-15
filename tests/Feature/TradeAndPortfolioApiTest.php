@@ -543,4 +543,57 @@ class TradeAndPortfolioApiTest extends TestCase
                 ],
             ]);
     }
+
+    public function test_buy_uses_stale_cache_when_coingecko_rate_limits_after_previous_fetch(): void
+    {
+        Http::fake([
+            'api.coingecko.com/api/v3/coins/markets*' => Http::sequence()
+                ->push($this->buildMarketPayload(btcPrice: 50000.0), 200)
+                ->push(['status' => ['error_code' => 429]], 429),
+        ]);
+
+        // Populate cache via /api/market
+        $this->getJson('/api/market')->assertOk();
+
+        // Expire the 60s primary cache while stale backup remains valid
+        $this->travel(61)->seconds();
+
+        $user = $this->createUserWithWallet('10000.00000000');
+        Sanctum::actingAs($user);
+
+        $this->postJson('/api/trade/buy', [
+            'coin_symbol' => 'BTC',
+            'amount' => '0.02',
+        ])->assertCreated()
+            ->assertJsonPath('data.transaction.price_at_transaction', '50000.00000000')
+            ->assertJsonPath('data.wallet.balance_usdt', '9000.00000000');
+    }
+
+    public function test_buy_and_sell_fall_back_to_request_price_when_coingecko_is_rate_limited_on_cold_cache(): void
+    {
+        Http::fake([
+            'api.coingecko.com/api/v3/coins/markets*' => Http::response(['status' => ['error_code' => 429]], 429),
+        ]);
+
+        $user = $this->createUserWithWallet('10000.00000000');
+        Sanctum::actingAs($user);
+
+        $this->postJson('/api/trade/buy', [
+            'coin_symbol' => 'BTC',
+            'coin_name' => 'Bitcoin',
+            'amount' => '0.02',
+            'price' => 45000,
+        ])->assertCreated()
+            ->assertJsonPath('data.transaction.price_at_transaction', '45000.00000000')
+            ->assertJsonPath('data.wallet.balance_usdt', '9100.00000000');
+
+        $this->postJson('/api/trade/sell', [
+            'coin_symbol' => 'BTC',
+            'coin_name' => 'Bitcoin',
+            'amount' => '0.01',
+            'price' => 46000,
+        ])->assertCreated()
+            ->assertJsonPath('data.transaction.price_at_transaction', '46000.00000000')
+            ->assertJsonPath('data.wallet.balance_usdt', '9560.00000000');
+    }
 }

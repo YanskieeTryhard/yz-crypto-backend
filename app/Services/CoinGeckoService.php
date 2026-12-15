@@ -10,7 +10,9 @@ use RuntimeException;
 class CoinGeckoService
 {
     public const CACHE_KEY = 'coingecko_top_10_markets';
+    public const STALE_CACHE_KEY = 'coingecko_top_10_markets_stale';
     public const CACHE_TTL_SECONDS = 60;
+    public const STALE_CACHE_TTL_SECONDS = 86400;
 
     private const BASE_URL = 'https://api.coingecko.com/api/v3';
 
@@ -24,11 +26,31 @@ class CoinGeckoService
      */
     public function getTopTenCoins(): array
     {
-        return Cache::remember(
-            self::CACHE_KEY,
-            now()->addSeconds(self::CACHE_TTL_SECONDS),
-            fn (): array => $this->fetchTopTenFromApi(),
-        );
+        $cached = Cache::get(self::CACHE_KEY);
+        if (is_array($cached)) {
+            return $cached;
+        }
+
+        try {
+            $coins = $this->fetchTopTenFromApi();
+        } catch (RuntimeException $e) {
+            $stale = Cache::get(self::STALE_CACHE_KEY);
+            if (is_array($stale) && $stale !== []) {
+                // Avoid hammering CoinGecko repeatedly during a rate-limit or transient outage window.
+                Cache::put(self::CACHE_KEY, $stale, now()->addSeconds(30));
+
+                return $stale;
+            }
+
+            throw $e;
+        }
+
+        Cache::put(self::CACHE_KEY, $coins, now()->addSeconds(self::CACHE_TTL_SECONDS));
+        if ($coins !== []) {
+            Cache::put(self::STALE_CACHE_KEY, $coins, now()->addSeconds(self::STALE_CACHE_TTL_SECONDS));
+        }
+
+        return $coins;
     }
 
     /**
