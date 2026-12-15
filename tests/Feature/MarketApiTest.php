@@ -195,4 +195,45 @@ class MarketApiTest extends TestCase
 
         $this->assertGreaterThanOrEqual(10, count($res->json('candles')));
     }
+
+    public function test_market_chart_supports_realtime_1min_and_5min_candles(): void
+    {
+        $nowMs = now('UTC')->getTimestamp() * 1000;
+
+        Http::fake([
+            'api.coingecko.com/api/v3/coins/markets*' => Http::response([
+                [
+                    'id' => 'bitcoin',
+                    'symbol' => 'btc',
+                    'name' => 'Bitcoin',
+                    'image' => 'https://example.com/btc.png',
+                    'current_price' => 46000,
+                    'market_cap' => 1000000000000,
+                    'market_cap_rank' => 1,
+                    'total_volume' => 30000000000,
+                    'high_24h' => 46500,
+                    'low_24h' => 45500,
+                    'price_change_24h' => 200,
+                    'price_change_percentage_24h' => 0.45,
+                    'last_updated' => '2026-12-16T00:00:00.000Z',
+                ],
+            ], 200),
+            'api.binance.com/api/v3/klines*' => Http::response([
+                [$nowMs - 120000, '45900.0', '45980.0', '45880.0', '45950.0', '10.5'],
+                [$nowMs - 60000, '45950.0', '46020.0', '45940.0', '46000.0', '12.1'],
+            ], 200),
+        ]);
+
+        foreach (['1min', '5min'] as $range) {
+            $this->getJson("/api/market/bitcoin/chart?range={$range}")
+                ->assertOk()
+                ->assertJson([
+                    'success' => true,
+                    'coin_id' => 'bitcoin',
+                    'range' => $range,
+                    'source' => 'binance',
+                ])
+                ->assertJsonCount(2, 'candles');
+        }
+    }
 }

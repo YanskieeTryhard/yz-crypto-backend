@@ -69,7 +69,7 @@ class MarketController extends Controller
     public function chart(Request $request, string $coinId): JsonResponse
     {
         $validated = $request->validate([
-            'range' => ['nullable', 'string', 'in:24h,1d,7d,1w,week,30d,1m,month,365d,1y,year,years,ytd'],
+            'range' => ['nullable', 'string', 'in:1min,5min,1minute,5minutes,24h,1d,7d,1w,week,30d,1m,month,365d,1y,year,years,ytd'],
         ]);
 
         $range = (string) ($validated['range'] ?? '1w');

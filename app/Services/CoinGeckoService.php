@@ -17,6 +17,8 @@ class CoinGeckoService
     public const OHLC_STALE_TTL_SECONDS = 604800;
 
     private const BASE_URL = 'https://api.coingecko.com/api/v3';
+    private const BINANCE_BASE_URL = 'https://api.binance.com/api/v3';
+    public const REALTIME_OHLC_CACHE_TTL_SECONDS = 4;
 
     /**
      * Fetch top 10 cryptocurrencies by market cap from CoinGecko,
@@ -122,39 +124,49 @@ class CoinGeckoService
 
         $cacheKey = "coingecko_ohlc_{$coinId}_{$normalizedRange}";
         $staleKey = "{$cacheKey}_stale";
+        $isRealtimeRange = in_array($normalizedRange, ['1min', '5min'], true);
+        $ttlSeconds = $isRealtimeRange ? self::REALTIME_OHLC_CACHE_TTL_SECONDS : self::OHLC_CACHE_TTL_SECONDS;
 
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && $cached !== []) {
             return [
                 'coin_id' => $coinId,
                 'range' => $normalizedRange,
-                'source' => 'coingecko_cache',
+                'source' => $isRealtimeRange ? 'realtime_cache' : 'coingecko_cache',
                 'candles' => $cached,
             ];
         }
 
         try {
-            $candles = $this->fetchOhlcFromApi($coinId, $normalizedRange);
+            if ($isRealtimeRange) {
+                $symbol = strtoupper((string) ($coin['symbol'] ?? $this->guessSymbolFromCoinId($coinId)));
+                $candles = $this->fetchRealtimeCandles($coinId, $symbol, $normalizedRange);
+                $source = 'binance';
+            } else {
+                $candles = $this->fetchOhlcFromApi($coinId, $normalizedRange);
+                $source = 'coingecko';
+            }
+
             if ($candles !== []) {
-                Cache::put($cacheKey, $candles, now()->addSeconds(self::OHLC_CACHE_TTL_SECONDS));
+                Cache::put($cacheKey, $candles, now()->addSeconds($ttlSeconds));
                 Cache::put($staleKey, $candles, now()->addSeconds(self::OHLC_STALE_TTL_SECONDS));
 
                 return [
                     'coin_id' => $coinId,
                     'range' => $normalizedRange,
-                    'source' => 'coingecko',
+                    'source' => $source,
                     'candles' => $candles,
                 ];
             }
         } catch (RuntimeException $e) {
             $stale = Cache::get($staleKey);
             if (is_array($stale) && $stale !== []) {
-                Cache::put($cacheKey, $stale, now()->addSeconds(60));
+                Cache::put($cacheKey, $stale, now()->addSeconds($isRealtimeRange ? 10 : 60));
 
                 return [
                     'coin_id' => $coinId,
                     'range' => $normalizedRange,
-                    'source' => 'coingecko_stale_cache',
+                    'source' => $isRealtimeRange ? 'realtime_stale_cache' : 'coingecko_stale_cache',
                     'candles' => $stale,
                 ];
             }
@@ -186,12 +198,91 @@ class CoinGeckoService
     public function normalizeChartRange(string $range): string
     {
         return match (strtolower(trim($range))) {
+            '1min', '1minute', '1m_rt' => '1min',
+            '5min', '5minute', '5minutes', '5m' => '5min',
             '24h', '1d', 'day' => '24h',
             '7d', '1w', 'w', 'week' => '1w',
             '30d', '1m', 'm', 'month' => '1m',
             '365d', '1y', 'y', 'year', 'years' => '1y',
             'ytd' => 'ytd',
             default => '1w',
+        };
+    }
+
+    /**
+     * Fetch 1-minute or 5-minute OHLC candles from Binance Spot Klines, falling back to CoinGecko 24h ticks.
+     *
+     * @return array<int, array{time: int, open: float, high: float, low: float, close: float}>
+     */
+    private function fetchRealtimeCandles(string $coinId, string $symbol, string $range): array
+    {
+        $interval = $range === '1min' ? '1m' : '5m';
+        $pairSymbol = preg_replace('/[^A-Z0-9]/', '', strtoupper($symbol));
+
+        if ($pairSymbol !== '' && !in_array($pairSymbol, ['USDT', 'USDC'], true)) {
+            try {
+                $response = Http::baseUrl(self::BINANCE_BASE_URL)
+                    ->acceptJson()
+                    ->withHeaders([
+                        'User-Agent' => config('app.name', 'Laravel').'-PaperTrading/1.0',
+                    ])
+                    ->withOptions([
+                        'verify' => true,
+                    ])
+                    ->timeout(6)
+                    ->get('/klines', [
+                        'symbol' => "{$pairSymbol}USDT",
+                        'interval' => $interval,
+                        'limit' => 90,
+                    ]);
+
+                if ($response->successful()) {
+                    $raw = $response->json();
+                    if (is_array($raw)) {
+                        $byTime = [];
+                        foreach ($raw as $entry) {
+                            if (!is_array($entry) || count($entry) < 5) {
+                                continue;
+                            }
+                            $timeSec = (int) floor(((float) $entry[0]) / 1000);
+                            if ($timeSec <= 0) {
+                                continue;
+                            }
+                            $byTime[$timeSec] = [
+                                'time' => $timeSec,
+                                'open' => (float) $entry[1],
+                                'high' => (float) $entry[2],
+                                'low' => (float) $entry[3],
+                                'close' => (float) $entry[4],
+                            ];
+                        }
+                        ksort($byTime);
+                        if ($byTime !== []) {
+                            return array_values($byTime);
+                        }
+                    }
+                }
+            } catch (ConnectionException) {
+                // Fall through to CoinGecko / simulated fallback
+            }
+        }
+
+        // Secondary fallback for coins without a direct Binance USDT pair (e.g., USDC/USDT/other)
+        throw new RuntimeException("Data realtime {$range} untuk {$coinId} belum tersedia di Binance.", 502);
+    }
+
+    private function guessSymbolFromCoinId(string $coinId): string
+    {
+        return match (strtolower($coinId)) {
+            'bitcoin' => 'BTC',
+            'ethereum' => 'ETH',
+            'binancecoin' => 'BNB',
+            'solana' => 'SOL',
+            'ripple' => 'XRP',
+            'tron' => 'TRX',
+            'cardano' => 'ADA',
+            'dogecoin' => 'DOGE',
+            default => strtoupper($coinId),
         };
     }
 
@@ -294,6 +385,8 @@ class CoinGeckoService
         $startOfYearSec = now('UTC')->startOfYear()->getTimestamp();
 
         [$count, $stepSec, $scale] = match ($range) {
+            '1min' => [60, 60, 0.25],
+            '5min' => [60, 300, 0.5],
             '24h' => [24, 3600, 1.0],
             '1w' => [42, 4 * 3600, 1.8],
             '1m' => [45, 16 * 3600, 2.8],
@@ -301,6 +394,10 @@ class CoinGeckoService
             'ytd' => [max(10, min(60, (int) ceil(max(1, $nowSec - $startOfYearSec) / 86400))), max(3600, (int) floor(max(3600, $nowSec - $startOfYearSec) / max(10, min(60, (int) ceil(max(1, $nowSec - $startOfYearSec) / 86400))))), 3.6],
             default => [42, 4 * 3600, 1.8],
         };
+
+        $alignedEndSec = in_array($range, ['1min', '5min'], true)
+            ? (int) (floor($nowSec / $stepSec) * $stepSec)
+            : $nowSec;
 
         $startPrice = max(0.000001, $current / max(0.25, 1 + ($pct24h * $scale)));
         $symbol = (string) ($coin['symbol'] ?? 'BTC');
@@ -318,7 +415,7 @@ class CoinGeckoService
             $spread = max(abs($close - $open), $close * 0.006);
             $high = max($open, $close) + $spread * (0.35 + 0.25 * abs(sin($i + $seed)));
             $low = max(0.000001, min($open, $close) - $spread * (0.35 + 0.25 * abs(cos($i + $seed))));
-            $time = $nowSec - (($count - 1 - $i) * $stepSec);
+            $time = $alignedEndSec - (($count - 1 - $i) * $stepSec);
 
             $candles[] = [
                 'time' => $time,
