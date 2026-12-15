@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
 class AuthApiTest extends TestCase
@@ -124,6 +125,8 @@ class AuthApiTest extends TestCase
 
     public function test_trader_can_request_and_reset_forgotten_password(): void
     {
+        Log::spy();
+
         $user = User::factory()->create([
             'email' => 'forgot@example.com',
             'password' => 'oldpass123',
@@ -136,9 +139,14 @@ class AuthApiTest extends TestCase
             ->assertJson([
                 'success' => true,
             ])
-            ->assertJsonStructure(['reset_code']);
+            ->assertJsonStructure(['verification_code', 'reset_code']);
 
-        $resetCode = $forgotResponse->json('reset_code');
+        $resetCode = $forgotResponse->json('verification_code');
+        $this->assertSame($resetCode, $forgotResponse->json('reset_code'));
+
+        Log::shouldHaveReceived('info')
+            ->once()
+            ->with("RESET PASSWORD CODE [forgot@example.com] (Role: trader): {$resetCode}");
 
         $this->postJson('/api/reset-password', [
             'email' => 'forgot@example.com',
@@ -158,6 +166,72 @@ class AuthApiTest extends TestCase
         $this->postJson('/api/login', [
             'email' => 'forgot@example.com',
             'password' => 'newpass123',
+        ])->assertOk();
+    }
+
+    public function test_admin_forgot_password_logs_code_and_respects_debug_or_simulate_mode(): void
+    {
+        Log::spy();
+
+        User::factory()->create([
+            'email' => 'admin@example.com',
+            'password' => 'adminold123',
+            'role' => 'admin',
+        ]);
+
+        // Default APP_DEBUG=false without simulation header hides code in JSON but logs it explicitly
+        config(['app.debug' => false]);
+
+        $prodLikeRes = $this->postJson('/api/forgot-password', [
+            'email' => 'admin@example.com',
+        ])->assertOk()
+            ->assertJson(['success' => true])
+            ->assertJsonMissingPath('verification_code')
+            ->assertJsonMissingPath('reset_code');
+
+        Log::shouldHaveReceived('info')
+            ->once()
+            ->withArgs(fn (string $msg): bool => str_starts_with($msg, 'RESET PASSWORD CODE [admin@example.com] (Role: admin): '));
+
+        // With X-Dev-Simulate: true in non-production, verification_code is returned
+        $simRes = $this->withHeaders(['X-Dev-Simulate' => 'true'])
+            ->postJson('/api/forgot-password', [
+                'email' => 'admin@example.com',
+            ])->assertOk()
+            ->assertJsonStructure(['verification_code', 'reset_code']);
+
+        $this->assertMatchesRegularExpression('/^\d{6}$/', (string) $simRes->json('verification_code'));
+
+        // With APP_DEBUG=true, verification_code is returned
+        config(['app.debug' => true]);
+
+        $debugRes = $this->postJson('/api/forgot-password', [
+            'email' => 'admin@example.com',
+        ])->assertOk()
+            ->assertJsonStructure(['verification_code', 'reset_code']);
+
+        $this->assertMatchesRegularExpression('/^\d{6}$/', (string) $debugRes->json('verification_code'));
+    }
+
+    public function test_admin_reset_password_artisan_command_updates_password_and_allows_login(): void
+    {
+        $admin = User::factory()->create([
+            'email' => 'cli-admin@example.com',
+            'password' => 'oldadmin123',
+            'role' => 'admin',
+        ]);
+        $admin->createToken('old-device');
+
+        $this->artisan('admin:reset-password', [
+            'email' => 'cli-admin@example.com',
+            'new_password' => 'newadmin123',
+        ])->assertExitCode(0);
+
+        $this->assertSame(0, $admin->fresh()->tokens()->count());
+
+        $this->postJson('/api/login', [
+            'email' => 'cli-admin@example.com',
+            'password' => 'newadmin123',
         ])->assertOk();
     }
 }

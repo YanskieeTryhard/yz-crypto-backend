@@ -10,6 +10,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 
@@ -141,15 +142,17 @@ class AuthController extends Controller
             ]);
         }
 
-        $resetCode = (string) random_int(100000, 999999);
+        $code = (string) random_int(100000, 999999);
 
         DB::table('password_reset_tokens')->updateOrInsert(
             ['email' => $user->email],
             [
-                'token' => Hash::make($resetCode),
+                'token' => Hash::make($code),
                 'created_at' => now(),
             ]
         );
+
+        Log::info("RESET PASSWORD CODE [{$user->email}] (Role: {$user->role}): {$code}");
 
         AuditLog::record(
             $user->id,
@@ -164,7 +167,7 @@ class AuthController extends Controller
         if (!$isSimulatedMailer) {
             try {
                 Mail::raw(
-                    "Halo {$user->name},\n\nKode reset password YZ Cryptocurrency Anda adalah: {$resetCode}\nKode ini berlaku selama 60 menit.\n\nAbaikan pesan ini jika Anda tidak merasa meminta reset password.",
+                    "Halo {$user->name},\n\nKode reset password YZ Cryptocurrency Anda adalah: {$code}\nKode ini berlaku selama 60 menit.\n\nAbaikan pesan ini jika Anda tidak merasa meminta reset password.",
                     static function ($message) use ($user): void {
                         $message->to($user->email)
                             ->subject('Kode Reset Password — YZ Cryptocurrency');
@@ -181,15 +184,22 @@ class AuthController extends Controller
             ]);
         }
 
+        $isDevSimulateRequested = strtolower((string) $request->header('X-Dev-Simulate', '')) === 'true'
+            || $request->boolean('dev_simulate');
+        $allowAdminCodeInResponse = config('app.debug') === true
+            || (!app()->environment('production') && $isDevSimulateRequested);
+
         $response = [
             'success' => true,
-            'message' => 'Mode simulasi aktif (SMTP belum dikonfigurasi): gunakan kode verifikasi di bawah untuk mengatur ulang password Anda.',
+            'message' => $user->isAdmin() && !$allowAdminCodeInResponse
+                ? 'Permintaan reset password admin tercatat. Periksa storage/logs/laravel.log atau gunakan perintah artisan admin:reset-password di server.'
+                : 'Mode simulasi aktif (SMTP belum dikonfigurasi): gunakan kode verifikasi di bawah untuk mengatur ulang password Anda.',
             'delivery' => 'simulation',
         ];
 
-        // Expose simulation reset code only for non-admin accounts when mail transport is log/array.
-        if (!$user->isAdmin()) {
-            $response['reset_code'] = $resetCode;
+        if (!$user->isAdmin() || $allowAdminCodeInResponse) {
+            $response['verification_code'] = $code;
+            $response['reset_code'] = $code;
             $response['expires_in_minutes'] = 60;
         }
 
