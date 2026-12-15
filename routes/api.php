@@ -2,7 +2,6 @@
 
 use App\Http\Controllers\Api\AdminController;
 use App\Http\Controllers\Api\AuthController;
-use App\Http\Controllers\Api\KaryawanController;
 use App\Http\Controllers\Api\MarketController;
 use App\Http\Controllers\Api\PortfolioController;
 use App\Http\Controllers\Api\TradeController;
@@ -11,10 +10,10 @@ use App\Http\Controllers\Api\WalletController;
 use App\Http\Controllers\Api\WatchlistController;
 use Illuminate\Support\Facades\Route;
 
-Route::post('/register', [AuthController::class, 'register']);
-Route::post('/login', [AuthController::class, 'login']);
-Route::post('/forgot-password', [AuthController::class, 'forgotPassword']);
-Route::post('/reset-password', [AuthController::class, 'resetPassword']);
+Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:30,1');
+Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:30,1');
+Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:10,1');
+Route::post('/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:10,1');
 
 Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
@@ -40,5 +39,3 @@ Route::middleware('auth:sanctum')->group(function () {
 });
 
 Route::get('/market', [MarketController::class, 'index']);
-
-Route::apiResource('karyawan', KaryawanController::class);

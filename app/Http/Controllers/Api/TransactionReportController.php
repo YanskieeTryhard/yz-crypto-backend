@@ -84,7 +84,8 @@ class TransactionReportController extends Controller
                     $txQuery->where('type', $filterType);
                 }
                 if ($search !== '') {
-                    $txQuery->where('coin_symbol', 'like', "%{$search}%");
+                    $escapedSearch = addcslashes($search, '\\%_');
+                    $txQuery->where('coin_symbol', 'like', "%{$escapedSearch}%");
                 }
                 if ($startAt) {
                     $txQuery->where('created_at', '>=', $startAt);

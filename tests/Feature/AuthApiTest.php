@@ -234,4 +234,9 @@ class AuthApiTest extends TestCase
             'password' => 'newadmin123',
         ])->assertOk();
     }
+
+    public function test_unused_karyawan_endpoint_is_removed(): void
+    {
+        $this->getJson('/api/karyawan')->assertNotFound();
+    }
 }
